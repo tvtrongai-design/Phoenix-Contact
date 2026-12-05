@@ -1,0 +1,63 @@
+[
+  {
+    "id": "usr-admin-01",
+    "fullName": "Trần Văn Trọng",
+    "email": "tvtrong.ai@gmail.com",
+    "phone": "0903000101",
+    "organization": "TONA CORP (Admin)",
+    "role": "admin",
+    "active": true,
+    "createdAt": "2026-11-17T08:00:00.000Z",
+    "lastLoginAt": "2026-12-05T03:47:33.488Z"
+  },
+  {
+    "id": "usr-cht-02",
+    "fullName": "Trần Anh Phương",
+    "email": "phuong.ta@tonacorp.vn",
+    "phone": "0908111222",
+    "organization": "Ban Chỉ huy Công trường TONA",
+    "role": "commander",
+    "active": true,
+    "createdAt": "2026-11-17T08:00:00.000Z"
+  },
+  {
+    "id": "usr-dp-03",
+    "fullName": "Trần Quốc Bảo",
+    "email": "bao.tq@tonacorp.vn",
+    "phone": "0908222333",
+    "organization": "Điều phối Dự án TONA",
+    "role": "coordinator",
+    "active": true,
+    "createdAt": "2026-11-17T08:00:00.000Z"
+  },
+  {
+    "id": "usr-gs-04",
+    "fullName": "Nguyễn Thành Hiếu",
+    "email": "hieu.nt@tonacorp.vn",
+    "phone": "0908333444",
+    "organization": "Kỹ sư Giám sát M&E",
+    "role": "supervisor",
+    "active": true,
+    "createdAt": "2026-11-17T08:00:00.000Z"
+  },
+  {
+    "id": "usr-ntp-05",
+    "fullName": "Đội thi công Sàn ESD & Vách",
+    "email": "nhathau.pxc@tonacorp.vn",
+    "phone": "0908444555",
+    "organization": "Nhà thầu phụ Hiện trường",
+    "role": "subcontractor",
+    "active": true,
+    "createdAt": "2026-11-17T08:00:00.000Z"
+  },
+  {
+    "id": "usr-cdt-06",
+    "fullName": "Đại diện Phoenix Contact",
+    "email": "rnd.client@phoenixcontact.vn",
+    "phone": "0908555666",
+    "organization": "Phoenix Contact (CĐT)",
+    "role": "client",
+    "active": true,
+    "createdAt": "2026-11-17T08:00:00.000Z"
+  }
+]

@@ -1,0 +1,8 @@
+{
+  "name": "PXC Control — Quản lý Thi công & SDW Phoenix Contact R&D",
+  "description": "Công cụ quản lý kế hoạch 60 ngày, bản vẽ thi công chi tiết SDW, đấu thầu mua sắm và kiểm soát ngân sách 5.4 tỷ / hợp đồng 7.2 tỷ cho dự án nội thất Trung tâm R&D Phoenix Contact tại OneHub Saigon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
