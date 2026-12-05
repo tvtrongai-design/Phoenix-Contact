@@ -15,6 +15,14 @@ export function clearAuthToken(): void {
   memoryToken = null;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (!API_BASE_URL) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`;
+}
+
 export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (!headers.has('X-Requested-With')) {
@@ -23,7 +31,8 @@ export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
-  return fetch(input, {
+  const target = typeof input === 'string' ? resolveApiUrl(input) : input;
+  return fetch(target, {
     ...init,
     credentials: 'include',
     headers,

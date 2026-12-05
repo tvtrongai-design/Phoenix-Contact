@@ -10,7 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { AuthorizedUser } from '../types';
-import { setAuthToken } from '../utils/authSession';
+import { resolveApiUrl, setAuthToken } from '../utils/authSession';
 
 interface LoginScreenProps {
   onAuthenticated: (user: AuthorizedUser) => void;
@@ -39,7 +39,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(resolveApiUrl('/api/auth/login'), {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -59,8 +59,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
       }
       if (!res.ok || !data.token || !data.user) {
         if (res.status === 404) {
+          const isNetlifyStatic =
+            typeof window !== 'undefined' &&
+            window.location.hostname.toLowerCase().includes('netlify.app');
           setError(
-            'Không kết nối được máy chủ xác thực (HTTP 404). Vui lòng tải lại trang (F5) hoặc nếu đang dùng link Chia sẻ hãy bấm Chia sẻ/Cập nhật lại bản mới nhất.'
+            isNetlifyStatic
+              ? 'Trang Netlify này chỉ đang chạy bản tĩnh (chưa có máy chủ /api xác thực). Vui lòng deploy lại từ mã nguồn kèm Netlify Functions hoặc mở trực tiếp bằng đường dẫn ứng dụng trên AI Studio.'
+              : 'Không kết nối được máy chủ xác thực (HTTP 404). Vui lòng tải lại trang (F5) hoặc cập nhật lại bản triển khai mới nhất.'
           );
         } else {
           setError(

@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.pxc-roster.json
+.pxc-workspace-state.json

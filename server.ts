@@ -11,8 +11,14 @@ import { GoogleGenAI, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const WORKSPACE_FILE = path.resolve(__dirname, '.pxc-workspace-state.json');
-const ROSTER_FILE = path.resolve(__dirname, '.pxc-roster.json');
+const isServerless = Boolean(
+  process.env.NETLIFY ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.LAMBDA_TASK_ROOT
+);
+const DATA_DIR = isServerless ? os.tmpdir() : __dirname;
+const WORKSPACE_FILE = path.resolve(DATA_DIR, '.pxc-workspace-state.json');
+const ROSTER_FILE = path.resolve(DATA_DIR, '.pxc-roster.json');
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_COOKIE_NAME = 'pxc_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -187,30 +193,40 @@ function toPublicUser(u: RosterUser): PublicRosterUser {
 
 async function readRosterFromDisk(): Promise<RosterUser[]> {
   if (rosterCache) return rosterCache;
-  try {
-    const raw = await fs.readFile(ROSTER_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as RosterUser[];
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      let migrated = false;
-      const normalized = parsed.map((u) => {
-        if (!u.passwordHash) {
-          migrated = true;
-          return {
-            ...u,
-            passwordHash: hashPassword(DEFAULT_USER_PASSWORD),
-            hasCustomPassword: false,
-          };
+  const candidateFiles = isServerless
+    ? [
+        ROSTER_FILE,
+        path.resolve(process.cwd(), '.pxc-roster.json'),
+        path.resolve(__dirname, '.pxc-roster.json'),
+      ]
+    : [ROSTER_FILE];
+
+  for (const filePath of candidateFiles) {
+    try {
+      const raw = await fs.readFile(filePath, 'utf-8');
+      const parsed = JSON.parse(raw) as RosterUser[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        let migrated = false;
+        const normalized = parsed.map((u) => {
+          if (!u.passwordHash) {
+            migrated = true;
+            return {
+              ...u,
+              passwordHash: hashPassword(DEFAULT_USER_PASSWORD),
+              hasCustomPassword: false,
+            };
+          }
+          return u;
+        });
+        rosterCache = normalized;
+        if (migrated || filePath !== ROSTER_FILE) {
+          await writeRosterToDisk(normalized);
         }
-        return u;
-      });
-      rosterCache = normalized;
-      if (migrated) {
-        await writeRosterToDisk(normalized);
+        return normalized;
       }
-      return normalized;
+    } catch {
+      // Try next roster source or initialize defaults
     }
-  } catch {
-    // Initialize default roster on first boot
   }
   const seeded = DEFAULT_ROSTER.map((u) => ({
     ...u,
@@ -753,9 +769,24 @@ async function extractOfficeDocumentText(
   return '';
 }
 
-async function startServer() {
+export async function createApp(
+  options: { serverless?: boolean } = {}
+): Promise<express.Express> {
   const app = express();
   app.set('trust proxy', 1);
+  app.use((req, _res, next) => {
+    if (req.url.startsWith('/.netlify/functions/api')) {
+      const remainder = req.url.slice('/.netlify/functions/api'.length);
+      if (!remainder || remainder === '/') {
+        req.url = '/api';
+      } else if (remainder === '/api' || remainder.startsWith('/api/')) {
+        req.url = remainder;
+      } else {
+        req.url = `/api${remainder.startsWith('/') ? '' : '/'}${remainder}`;
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: '50mb' }));
 
   // A. Authentication & Admin-Managed Roster API
@@ -1482,11 +1513,27 @@ async function startServer() {
       let buffer: Buffer;
       let resolvedMime = mimeType;
       if (useBundledPxcPdf) {
-        const bundledPath = path.resolve(
-          __dirname,
-          'public/assets/aistudio/1._Phoenix_Contact_RnD.pdf_d75e1d71.pdf'
-        );
-        buffer = await fs.readFile(bundledPath);
+        const candidatePdfPaths = [
+          path.resolve(__dirname, 'public/assets/aistudio/1._Phoenix_Contact_RnD.pdf_d75e1d71.pdf'),
+          path.resolve(process.cwd(), 'public/assets/aistudio/1._Phoenix_Contact_RnD.pdf_d75e1d71.pdf'),
+          path.resolve(
+            __dirname,
+            '../../public/assets/aistudio/1._Phoenix_Contact_RnD.pdf_d75e1d71.pdf'
+          ),
+        ];
+        let loadedBuffer: Buffer | null = null;
+        for (const candidatePath of candidatePdfPaths) {
+          try {
+            loadedBuffer = await fs.readFile(candidatePath);
+            break;
+          } catch {
+            // Try next candidate path
+          }
+        }
+        if (!loadedBuffer) {
+          throw new Error('Không tìm thấy tệp PDF gốc Phoenix Contact R&D trên máy chủ.');
+        }
+        buffer = loadedBuffer;
         resolvedMime = 'application/pdf';
       } else {
         if (!fileBase64) {
@@ -1662,30 +1709,44 @@ async function startServer() {
     }
   });
 
-  // Vite middleware in development, static dist in production
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath, { index: false }));
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+  // Vite middleware in development, static dist in production (skipped in serverless mode)
+  if (!options.serverless) {
+    if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(__dirname, 'dist');
+      app.use(express.static(distPath, { index: false }));
+      app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp({ serverless: false });
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`PXC Control server listening on http://0.0.0.0:${PORT}`);
   });
   server.requestTimeout = 360000;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start PXC Control server:', err);
-  process.exit(1);
-});
+const isDirectEntry =
+  !isServerless &&
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start PXC Control server:', err);
+    process.exit(1);
+  });
+}
