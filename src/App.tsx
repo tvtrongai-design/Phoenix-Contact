@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   FileText,
   HardHat,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -23,6 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { DailyReportStudio } from './components/DailyReportStudio';
 import { Design3DHubView } from './components/Design3DHubView';
 import { DocumentAnalyzerView } from './components/DocumentAnalyzerView';
@@ -259,6 +261,8 @@ function loadInitialState(): ProjectState {
 export default function App() {
   const [state, setState] = useState<ProjectState>(() => loadInitialState());
   const [currentUser, setCurrentUser] = useState<AuthorizedUser | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [showChangePassword, setShowChangePassword] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pdfDrawer, setPdfDrawer] = useState<{
@@ -279,6 +283,32 @@ export default function App() {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const skipNextServerPushRef = useRef(true);
   const serverRevisionRef = useRef(0);
+
+  // Restore existing HttpOnly cookie session on page load / reload / new tab
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await authFetch('/api/auth/me');
+        if (!active) return;
+        if (res.ok) {
+          const data = (await res.json()) as { user?: AuthorizedUser };
+          if (data.user) {
+            serverRevisionRef.current = 0;
+            skipNextServerPushRef.current = true;
+            setCurrentUser(data.user);
+          }
+        }
+      } catch {
+        // Ignore network errors during initial session probe
+      } finally {
+        if (active) setCheckingSession(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const userRole: UserRole = currentUser?.role ?? 'client';
   const canEditMaster = canEditMasterData(userRole);
@@ -445,11 +475,17 @@ export default function App() {
     setActiveTab('overview');
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await authFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore logout network errors
+    }
     clearAuthToken();
     serverRevisionRef.current = 0;
     skipNextServerPushRef.current = true;
     setAuthNotice(null);
+    setShowChangePassword(false);
     setCurrentUser(null);
     setMobileMenuOpen(false);
   };
@@ -1037,6 +1073,14 @@ export default function App() {
         { id: 'daily_report' as ActiveTab, label: 'Báo cáo', icon: FileCheck2 },
       ];
 
+  if (checkingSession) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F8FA] px-4 text-xs text-slate-600">
+        Đang khôi phục phiên làm việc PXC Control...
+      </div>
+    );
+  }
+
   if (!currentUser) {
     return <LoginScreen notice={authNotice} onAuthenticated={handleAuthenticated} />;
   }
@@ -1069,7 +1113,7 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={handleLogout}
+              onClick={() => void handleLogout()}
               title="Đăng xuất"
               className="inline-flex h-7 shrink-0 items-center gap-1 border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:border-red-200 hover:text-red-700"
             >
@@ -1077,13 +1121,21 @@ export default function App() {
               Thoát
             </button>
           </div>
-          <div className="mt-2 flex items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold ${ROLE_META[userRole].badgeClass}`}
             >
               <Shield className="h-2.5 w-2.5" />
               {ROLE_META[userRole].shortLabel}
             </span>
+            <button
+              type="button"
+              onClick={() => setShowChangePassword(true)}
+              className="inline-flex h-6 items-center gap-1 border border-slate-200 bg-white px-2 text-[10px] font-medium text-slate-700 hover:border-[#0098A1] hover:text-[#007780]"
+            >
+              <KeyRound className="h-2.5 w-2.5 text-[#0098A1]" />
+              Đổi mật khẩu
+            </button>
           </div>
           <p className="mt-1.5 text-[10px] leading-snug text-slate-500">
             {ROLE_META[userRole].description}
@@ -1275,20 +1327,31 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleLogout}
+                  onClick={() => void handleLogout()}
                   className="inline-flex h-8 shrink-0 items-center gap-1 border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700"
                 >
                   <LogOut className="h-3 w-3" />
                   Đăng xuất
                 </button>
               </div>
-              <div className="mt-2">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold ${ROLE_META[userRole].badgeClass}`}
                 >
                   <Shield className="h-2.5 w-2.5" />
                   {ROLE_META[userRole].label}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowChangePassword(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700"
+                >
+                  <KeyRound className="h-3 w-3 text-[#0098A1]" />
+                  Đổi mật khẩu
+                </button>
               </div>
             </div>
 
@@ -1646,6 +1709,19 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Change Password Modal */}
+      {showChangePassword && (
+        <ChangePasswordModal
+          currentUser={currentUser}
+          onClose={() => setShowChangePassword(false)}
+          onSuccess={(updatedUser) => {
+            setCurrentUser(updatedUser);
+            setShowChangePassword(false);
+            showToast('Đã đổi mật khẩu thành công.');
+          }}
+        />
+      )}
 
       {/* Subtle Toast Feedback */}
       {toastMessage && (

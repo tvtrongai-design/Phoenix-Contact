@@ -1,5 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Lock, Mail, Phone, ShieldCheck } from 'lucide-react';
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Mail,
+  Phone,
+  ShieldCheck,
+} from 'lucide-react';
 import { AuthorizedUser } from '../types';
 import { setAuthToken } from '../utils/authSession';
 
@@ -10,6 +19,8 @@ interface LoginScreenProps {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notice }) => {
   const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,14 +31,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
       setError('Vui lòng nhập Email hoặc Số điện thoại đã được Admin cấp quyền.');
       return;
     }
+    if (!password) {
+      setError('Vui lòng nhập mật khẩu (mặc định 12345678 nếu bạn chưa đổi).');
+      return;
+    }
 
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: cleaned }),
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'PXC-Control',
+        },
+        body: JSON.stringify({ identifier: cleaned, password }),
       });
       const rawText = await res.text();
       let data: { token?: string; user?: AuthorizedUser; error?: string } = {};
@@ -39,10 +58,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
         }
       }
       if (!res.ok || !data.token || !data.user) {
-        setError(
-          data.error ||
-            `Không thể đăng nhập (HTTP ${res.status}). Vui lòng kiểm tra lại Email/SĐT hoặc thử lại.`
-        );
+        if (res.status === 404) {
+          setError(
+            'Không kết nối được máy chủ xác thực (HTTP 404). Vui lòng tải lại trang (F5) hoặc nếu đang dùng link Chia sẻ hãy bấm Chia sẻ/Cập nhật lại bản mới nhất.'
+          );
+        } else {
+          setError(
+            data.error ||
+              `Không thể đăng nhập (HTTP ${res.status}). Vui lòng kiểm tra lại Email/SĐT và mật khẩu.`
+          );
+        }
         return;
       }
       setAuthToken(data.token);
@@ -80,7 +105,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
               Đăng nhập Nhân sự Dự án
             </div>
             <p className="mt-1 text-xs leading-relaxed text-slate-500">
-              Nhập <strong>Email</strong> hoặc <strong>Số điện thoại</strong> đã được Admin đăng ký trong danh sách truy cập công trường.
+              Nhập <strong>Email</strong> hoặc <strong>Số điện thoại</strong> đã được Admin đăng ký cùng mật khẩu cá nhân (mật khẩu mặc định ban đầu:{' '}
+              <span className="font-mono font-semibold text-slate-700">12345678</span>).
             </p>
           </div>
 
@@ -89,7 +115,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
               Email hoặc Số điện thoại
             </label>
             <div className="relative mt-1.5">
-              <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Mail className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 id="pxc-login-id"
                 type="text"
@@ -100,6 +126,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
                 placeholder="VD: email@congty.vn hoặc 0908xxxxxx"
                 className="h-11 w-full border border-slate-300 bg-white pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0098A1] focus:outline-none"
               />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="pxc-login-password" className="block text-xs font-medium text-slate-700">
+              Mật khẩu
+            </label>
+            <div className="relative mt-1.5">
+              <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                id="pxc-login-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Mặc định: 12345678"
+                className="h-11 w-full border border-slate-300 bg-white pr-10 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0098A1] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
             </div>
           </div>
 
@@ -121,7 +173,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
           <div className="border-t border-slate-100 pt-4 text-[11px] leading-relaxed text-slate-500">
             <div className="mb-2 flex items-center gap-1.5 font-semibold text-slate-700">
               <Lock className="h-3.5 w-3.5 text-[#0098A1]" />
-              Cơ chế phân quyền công trường
+              Cơ chế phân quyền &amp; bảo mật
             </div>
             <ul className="space-y-1">
               <li>
@@ -133,7 +185,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, notic
                 Cập nhật tiến độ thi công A-02, ghim ảnh thực tế, gửi RFI mới &amp; báo cáo công việc ngày.
               </li>
               <li>
-                • <strong className="text-slate-700">Ban Giám đốc &amp; Khách hàng:</strong> Theo dõi tiến độ &amp; báo cáo.
+                • <strong className="text-slate-700">Đổi mật khẩu:</strong> Mỗi thành viên có thể tự đổi mật khẩu riêng sau khi đăng nhập trong thanh tài khoản.
               </li>
             </ul>
             <div className="mt-3 flex items-center gap-3 border-t border-slate-100 pt-2.5 text-[11px] text-slate-400">

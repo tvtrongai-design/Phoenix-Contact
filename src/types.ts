@@ -239,6 +239,8 @@ export interface AuthorizedUser {
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  hasCustomPassword?: boolean;
+  passwordUpdatedAt?: string;
 }
 
 export interface IssuedDailyReport {

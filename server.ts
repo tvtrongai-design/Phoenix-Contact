@@ -13,37 +13,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const WORKSPACE_FILE = path.resolve(__dirname, '.pxc-workspace-state.json');
 const ROSTER_FILE = path.resolve(__dirname, '.pxc-roster.json');
-const SESSION_SECRET_FILE = path.resolve(__dirname, '.pxc-session-secret');
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'pxc_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-let runtimeSessionSecret = process.env.SESSION_SECRET || '';
-
-async function initSessionSecret(): Promise<string> {
-  if (runtimeSessionSecret) return runtimeSessionSecret;
-  const candidates = [SESSION_SECRET_FILE, path.join(os.tmpdir(), '.pxc-session-secret')];
-  for (const filePath of candidates) {
-    try {
-      const existing = (await fs.readFile(filePath, 'utf-8')).trim();
-      if (existing.length >= 32) {
-        runtimeSessionSecret = existing;
-        return runtimeSessionSecret;
-      }
-    } catch {
-      // Not created yet
-    }
-  }
-  const generated = crypto.randomBytes(32).toString('hex');
-  for (const filePath of candidates) {
-    try {
-      await fs.writeFile(filePath, generated, { encoding: 'utf-8', mode: 0o600 });
-      runtimeSessionSecret = generated;
-      return runtimeSessionSecret;
-    } catch {
-      // Try next writable location
-    }
-  }
-  runtimeSessionSecret = generated;
-  return runtimeSessionSecret;
-}
+const DEFAULT_USER_PASSWORD = process.env.DEFAULT_USER_PASSWORD || '12345678';
 
 type UserRole =
   | 'admin'
@@ -83,7 +56,12 @@ interface RosterUser {
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  passwordHash?: string;
+  hasCustomPassword?: boolean;
+  passwordUpdatedAt?: string;
 }
+
+type PublicRosterUser = Omit<RosterUser, 'passwordHash'>;
 
 interface WorkspaceRecord {
   updatedAt: string;
@@ -124,7 +102,7 @@ const DEFAULT_ROSTER: RosterUser[] = [
     id: 'usr-admin-01',
     fullName: 'Trần Văn Trọng',
     email: 'tvtrong.ai@gmail.com',
-    phone: '0903000101',
+    phone: '0983733633',
     organization: 'TONA CORP (Admin)',
     role: 'admin',
     active: true,
@@ -182,20 +160,65 @@ const DEFAULT_ROSTER: RosterUser[] = [
   },
 ];
 
+function hashPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(plain: string, storedHash?: string): boolean {
+  if (!storedHash || !plain) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  try {
+    const derived = crypto.scryptSync(plain, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function toPublicUser(u: RosterUser): PublicRosterUser {
+  const { passwordHash: _omitted, ...safe } = u;
+  return safe;
+}
+
 async function readRosterFromDisk(): Promise<RosterUser[]> {
   if (rosterCache) return rosterCache;
   try {
     const raw = await fs.readFile(ROSTER_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as RosterUser[];
     if (Array.isArray(parsed) && parsed.length > 0) {
-      rosterCache = parsed;
-      return parsed;
+      let migrated = false;
+      const normalized = parsed.map((u) => {
+        if (!u.passwordHash) {
+          migrated = true;
+          return {
+            ...u,
+            passwordHash: hashPassword(DEFAULT_USER_PASSWORD),
+            hasCustomPassword: false,
+          };
+        }
+        return u;
+      });
+      rosterCache = normalized;
+      if (migrated) {
+        await writeRosterToDisk(normalized);
+      }
+      return normalized;
     }
   } catch {
     // Initialize default roster on first boot
   }
-  rosterCache = DEFAULT_ROSTER;
-  await writeRosterToDisk(DEFAULT_ROSTER);
+  const seeded = DEFAULT_ROSTER.map((u) => ({
+    ...u,
+    passwordHash: hashPassword(DEFAULT_USER_PASSWORD),
+    hasCustomPassword: false,
+  }));
+  rosterCache = seeded;
+  await writeRosterToDisk(seeded);
   return rosterCache;
 }
 
@@ -208,13 +231,6 @@ async function writeRosterToDisk(users: RosterUser[]): Promise<void> {
   }
 }
 
-function getSessionSecret(): string {
-  if (!runtimeSessionSecret) {
-    runtimeSessionSecret = crypto.randomBytes(32).toString('hex');
-  }
-  return runtimeSessionSecret;
-}
-
 function signAuthToken(user: RosterUser): string {
   const payload = {
     sub: user.id,
@@ -223,7 +239,7 @@ function signAuthToken(user: RosterUser): string {
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getSessionSecret())
+    .createHmac('sha256', SESSION_SECRET)
     .update(encodedPayload)
     .digest('base64url');
   return `${encodedPayload}.${sig}`;
@@ -234,7 +250,7 @@ function verifyAuthToken(token: string): { sub: string; role: UserRole; exp: num
   if (parts.length !== 2) return null;
   const [encodedPayload, providedSig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', getSessionSecret())
+    .createHmac('sha256', SESSION_SECRET)
     .update(encodedPayload)
     .digest('base64url');
   const a = Buffer.from(providedSig);
@@ -261,17 +277,88 @@ function verifyAuthToken(token: string): { sub: string; role: UserRole; exp: num
   }
 }
 
+function readCookie(req: Request, name: string): string | null {
+  const rawCookie = req.headers.cookie;
+  if (!rawCookie) return null;
+  const pairs = rawCookie.split(';');
+  for (const part of pairs) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || xfProto.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'Max-Age=0', 'HttpOnly'];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function verifyCookieOriginOrCustomHeader(req: Request): boolean {
+  if (req.headers['x-requested-with'] === 'PXC-Control') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+  if (!origin || !expectedHost) return false;
+  try {
+    return new URL(origin).host === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 async function requireAuth(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   const header = req.headers.authorization || '';
-  if (!header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập bằng Email hoặc SĐT đã được cấp quyền.' });
+  const hasBearer = header.startsWith('Bearer ');
+  const token = hasBearer ? header.slice(7).trim() : readCookie(req, SESSION_COOKIE_NAME);
+  if (!token) {
+    res.status(401).json({ error: 'Vui lòng đăng nhập bằng Email/SĐT và mật khẩu.' });
     return;
   }
-  const token = header.slice(7).trim();
+  if (!hasBearer && !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
+    if (!verifyCookieOriginOrCustomHeader(req)) {
+      res.status(403).json({ error: 'Yêu cầu không hợp lệ (Origin không khớp).' });
+      return;
+    }
+  }
   const decoded = verifyAuthToken(token);
   if (!decoded) {
     res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ.' });
@@ -667,17 +754,23 @@ async function extractOfficeDocumentText(
 }
 
 async function startServer() {
-  await initSessionSecret();
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
 
   // A. Authentication & Admin-Managed Roster API
   app.post('/api/auth/login', async (req, res) => {
     try {
-      const { identifier } = req.body as { identifier?: string };
+      const { identifier, password } = req.body as {
+        identifier?: string;
+        password?: string;
+      };
       const raw = (identifier || '').trim();
-      if (!raw) {
-        res.status(400).json({ error: 'Vui lòng nhập Email hoặc Số điện thoại đã đăng ký.' });
+      const rawPassword = typeof password === 'string' ? password : '';
+      if (!raw || !rawPassword) {
+        res.status(400).json({
+          error: 'Vui lòng nhập đầy đủ Email/SĐT và mật khẩu (mặc định 12345678).',
+        });
         return;
       }
 
@@ -692,10 +785,10 @@ async function startServer() {
         return Boolean(emailMatch || phoneMatch);
       });
 
-      if (!matched) {
+      if (!matched || !verifyPassword(rawPassword, matched.passwordHash)) {
         res.status(401).json({
           error:
-            'Email hoặc Số điện thoại này chưa có trong danh sách cấp quyền. Vui lòng liên hệ Admin dự án để được thêm vào hệ thống.',
+            'Email/SĐT hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại hoặc liên hệ Admin dự án.',
         });
         return;
       }
@@ -715,15 +808,68 @@ async function startServer() {
       await writeRosterToDisk(updatedRoster);
 
       const token = signAuthToken(updatedUser);
-      res.json({ token, user: updatedUser });
+      setSessionCookie(req, res, token);
+      res.json({ token, user: toPublicUser(updatedUser) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi xác thực đăng nhập.';
       res.status(500).json({ error: msg });
     }
   });
 
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-    res.json({ user: req.authUser });
+    res.json({ user: toPublicUser(req.authUser!) });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const caller = req.authUser!;
+      const { currentPassword, newPassword } = req.body as {
+        currentPassword?: string;
+        newPassword?: string;
+      };
+      const cur = typeof currentPassword === 'string' ? currentPassword : '';
+      const next = typeof newPassword === 'string' ? newPassword : '';
+
+      if (!cur || !next) {
+        res.status(400).json({ error: 'Vui lòng nhập mật khẩu hiện tại và mật khẩu mới.' });
+        return;
+      }
+      if (!verifyPassword(cur, caller.passwordHash)) {
+        res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
+        return;
+      }
+      if (next.length < 6 || next.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu mới phải có độ dài từ 6 đến 128 ký tự.' });
+        return;
+      }
+      if (next === cur) {
+        res.status(400).json({ error: 'Mật khẩu mới không được trùng với mật khẩu hiện tại.' });
+        return;
+      }
+
+      const roster = await readRosterFromDisk();
+      const nowIso = new Date().toISOString();
+      const updatedUser: RosterUser = {
+        ...caller,
+        passwordHash: hashPassword(next),
+        hasCustomPassword: true,
+        passwordUpdatedAt: nowIso,
+      };
+      const nextRoster = roster.map((u) => (u.id === caller.id ? updatedUser : u));
+      await writeRosterToDisk(nextRoster);
+
+      const token = signAuthToken(updatedUser);
+      setSessionCookie(req, res, token);
+      res.json({ ok: true, token, user: toPublicUser(updatedUser) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể đổi mật khẩu.';
+      res.status(500).json({ error: msg });
+    }
   });
 
   app.get('/api/roster', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -732,7 +878,7 @@ async function startServer() {
       return;
     }
     const users = await readRosterFromDisk();
-    res.json({ users });
+    res.json({ users: users.map(toPublicUser) });
   });
 
   app.post('/api/roster', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -740,13 +886,17 @@ async function startServer() {
       res.status(403).json({ error: 'Chỉ Admin mới có quyền thêm nhân sự.' });
       return;
     }
-    const body = req.body as Partial<RosterUser>;
+    const body = req.body as Partial<RosterUser> & { initialPassword?: string };
     const fullName = String(body.fullName || '').trim();
     const email = body.email ? normalizeEmail(String(body.email)) : '';
     const phone = body.phone ? normalizePhone(String(body.phone)) : '';
     const organization = String(body.organization || '').trim() || 'Đội dự án PXC';
     const role = (body.role && VALID_ROLES.has(body.role) ? body.role : 'supervisor') as UserRole;
     const active = body.active !== false;
+    const rawInitPwd =
+      typeof body.initialPassword === 'string' && body.initialPassword.trim().length >= 6
+        ? body.initialPassword.trim()
+        : DEFAULT_USER_PASSWORD;
 
     if (!fullName || (!email && !phone)) {
       res.status(400).json({
@@ -777,10 +927,12 @@ async function startServer() {
       role,
       active,
       createdAt: new Date().toISOString(),
+      passwordHash: hashPassword(rawInitPwd),
+      hasCustomPassword: rawInitPwd !== DEFAULT_USER_PASSWORD,
     };
     const nextRoster = [newUser, ...roster];
     await writeRosterToDisk(nextRoster);
-    res.json({ user: newUser, users: nextRoster });
+    res.json({ user: toPublicUser(newUser), users: nextRoster.map(toPublicUser) });
   });
 
   app.put('/api/roster/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -796,7 +948,7 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as Partial<RosterUser>;
+    const body = req.body as Partial<RosterUser> & { resetPassword?: boolean };
     const fullName =
       body.fullName !== undefined ? String(body.fullName).trim() : target.fullName;
     const email =
@@ -846,10 +998,17 @@ async function startServer() {
       organization,
       role,
       active,
+      ...(body.resetPassword
+        ? {
+            passwordHash: hashPassword(DEFAULT_USER_PASSWORD),
+            hasCustomPassword: false,
+            passwordUpdatedAt: undefined,
+          }
+        : {}),
     };
     const nextRoster = roster.map((u) => (u.id === id ? updatedUser : u));
     await writeRosterToDisk(nextRoster);
-    res.json({ user: updatedUser, users: nextRoster });
+    res.json({ user: toPublicUser(updatedUser), users: nextRoster.map(toPublicUser) });
   });
 
   app.delete('/api/roster/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -875,7 +1034,7 @@ async function startServer() {
     }
     const nextRoster = roster.filter((u) => u.id !== id);
     await writeRosterToDisk(nextRoster);
-    res.json({ users: nextRoster });
+    res.json({ users: nextRoster.map(toPublicUser) });
   });
 
   app.post('/api/roster/import', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -894,7 +1053,7 @@ async function startServer() {
 
     const existing = await readRosterFromDisk();
     const normalizedIncoming: RosterUser[] = incoming
-      .map((u, idx) => {
+      .map<RosterUser | null>((u, idx) => {
         const fullName = String(u.fullName || '').trim();
         const email = u.email ? normalizeEmail(String(u.email)) : '';
         const phone = u.phone ? normalizePhone(String(u.phone)) : '';
@@ -908,15 +1067,33 @@ async function startServer() {
           role: (u.role && VALID_ROLES.has(u.role) ? u.role : 'supervisor') as UserRole,
           active: u.active !== false,
           createdAt: new Date().toISOString(),
+          passwordHash: hashPassword(DEFAULT_USER_PASSWORD),
+          hasCustomPassword: false,
         };
       })
       .filter((u): u is RosterUser => u !== null);
 
     let nextRoster: RosterUser[];
     if (mode === 'replace') {
-      nextRoster = [...normalizedIncoming];
+      nextRoster = normalizedIncoming.map((item) => {
+        const prev = existing.find(
+          (e) =>
+            (item.email && e.email && normalizeEmail(e.email) === item.email) ||
+            (item.phone && e.phone && normalizePhone(e.phone) === item.phone)
+        );
+        return prev?.passwordHash
+          ? {
+              ...item,
+              passwordHash: prev.passwordHash,
+              hasCustomPassword: prev.hasCustomPassword,
+              passwordUpdatedAt: prev.passwordUpdatedAt,
+            }
+          : item;
+      });
       if (!nextRoster.some((u) => u.role === 'admin' && u.active)) {
-        const currentAdmin = existing.find((u) => u.id === req.authUser?.id) ?? existing.find((u) => u.role === 'admin' && u.active);
+        const currentAdmin =
+          existing.find((u) => u.id === req.authUser?.id) ??
+          existing.find((u) => u.role === 'admin' && u.active);
         if (currentAdmin) nextRoster.unshift(currentAdmin);
       }
     } else {
@@ -946,7 +1123,7 @@ async function startServer() {
     }
 
     await writeRosterToDisk(nextRoster);
-    res.json({ users: nextRoster });
+    res.json({ users: nextRoster.map(toPublicUser) });
   });
 
   // 0. Multi-Device Shared Workspace Sync API (GET / PUT / DELETE with Role Guards)
@@ -1495,8 +1672,9 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { index: false }));
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

@@ -17,11 +17,15 @@ export function clearAuthToken(): void {
 
 export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'PXC-Control');
+  }
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
   return fetch(input, {
     ...init,
+    credentials: 'include',
     headers,
   });
 }

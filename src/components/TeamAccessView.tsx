@@ -58,6 +58,7 @@ export const TeamAccessView: React.FC<TeamAccessViewProps> = ({
     organization: 'TONA CORP',
     role: 'supervisor' as UserRole,
     active: true,
+    resetPassword: false,
   });
 
   const loadRoster = useCallback(async () => {
@@ -115,6 +116,7 @@ export const TeamAccessView: React.FC<TeamAccessViewProps> = ({
       organization: 'Đội thi công / Giám sát',
       role: 'supervisor',
       active: true,
+      resetPassword: false,
     });
     setShowModal(true);
   };
@@ -129,6 +131,7 @@ export const TeamAccessView: React.FC<TeamAccessViewProps> = ({
       organization: u.organization,
       role: u.role,
       active: u.active,
+      resetPassword: false,
     });
     setShowModal(true);
   };
@@ -298,7 +301,8 @@ export const TeamAccessView: React.FC<TeamAccessViewProps> = ({
               Danh sách Nhân sự Đăng nhập &amp; Phân quyền (Admin quản lý)
             </h2>
             <p className="text-xs text-slate-500">
-              Chỉ những Email hoặc Số điện thoại trong danh sách đang hoạt động mới đăng nhập được vào PXC Control.
+              Chỉ Email hoặc Số điện thoại trong danh sách đang hoạt động mới đăng nhập được. Mật khẩu mặc định ban đầu là{' '}
+              <span className="font-mono font-semibold text-slate-700">12345678</span>; thành viên có thể tự đổi mật khẩu sau khi vào hệ thống.
             </p>
           </div>
 
@@ -480,6 +484,9 @@ export const TeamAccessView: React.FC<TeamAccessViewProps> = ({
                             />
                             {u.active ? 'Hoạt động' : 'Tạm khóa'}
                           </span>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {u.hasCustomPassword ? 'Đã đổi mật khẩu riêng' : 'Mật khẩu mặc định (12345678)'}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
@@ -626,6 +633,25 @@ export const TeamAccessView: React.FC<TeamAccessViewProps> = ({
                 />
                 Cho phép tài khoản này đăng nhập (Hoạt động)
               </label>
+
+              {editingUser ? (
+                <label className="flex cursor-pointer items-center gap-2 border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
+                  <input
+                    type="checkbox"
+                    checked={form.resetPassword}
+                    onChange={(e) => setForm({ ...form, resetPassword: e.target.checked })}
+                    className="accent-[#0098A1]"
+                  />
+                  <span>
+                    Đặt lại mật khẩu về mặc định (<strong className="font-mono">12345678</strong>)
+                  </span>
+                </label>
+              ) : (
+                <div className="border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  Mật khẩu mặc định khi tạo tài khoản mới:{' '}
+                  <strong className="font-mono text-slate-900">12345678</strong> (nhân sự có thể tự đổi sau khi đăng nhập).
+                </div>
+              )}
 
               {formError && (
                 <div className="border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
